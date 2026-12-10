@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -107,6 +108,30 @@ public class BeanFactoryAwareFunctionRegistryTests {
 	@BeforeEach
 	public void before() {
 		System.clearProperty("spring.cloud.function.definition");
+	}
+
+	@Test
+	public void testBoundedFunctionCache() throws Exception {
+		FunctionCatalog catalog = this.configureCatalog();
+		Field wrappedFunctionDefinitionsCacheSizeField = ReflectionUtils.findField(catalog.getClass(),
+				"wrappedFunctionDefinitionsCacheSize");
+		wrappedFunctionDefinitionsCacheSizeField.setAccessible(true);
+		wrappedFunctionDefinitionsCacheSizeField.set(catalog, 10);
+		Field wrappedFunctionDefinitionsField = ReflectionUtils.findField(catalog.getClass(),
+				"wrappedFunctionDefinitions");
+		wrappedFunctionDefinitionsField.setAccessible(true);
+		int threadCount = 20;
+		CountDownLatch latch = new CountDownLatch(threadCount);
+		for (int i = 0; i < threadCount; i++) {
+			new Thread(() -> {
+				catalog.lookup("uppercase|reverse|uppercase|reverse|uppercase|reverse|uppercase|reverse");
+				catalog.lookup(
+						"reverse|uppercase|reverse|uppercase|reverse|uppercase|reverse|uppercase|reverse|uppercase|reverse|uppercase|reverse|uppercase|reverse|uppercase");
+				latch.countDown();
+			}).start();
+		}
+		latch.await();
+		assertThat(((Map<?, ?>) (wrappedFunctionDefinitionsField.get(catalog))).size()).isEqualTo(10);
 	}
 
 	@Test

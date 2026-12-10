@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -96,7 +97,7 @@ public class SimpleFunctionRegistry implements FunctionRegistry {
 
 	private final Set<FunctionRegistration<?>> functionRegistrations = new CopyOnWriteArraySet<>();
 
-	private final Map<String, FunctionInvocationWrapper> wrappedFunctionDefinitions = new HashMap<>();
+	private final Map<String, FunctionInvocationWrapper> wrappedFunctionDefinitions;
 
 	private final ConversionService conversionService;
 
@@ -107,6 +108,10 @@ public class SimpleFunctionRegistry implements FunctionRegistry {
 	private final FunctionInvocationHelper<Message<?>> functionInvocationHelper;
 
 	private final FunctionProperties functionProperties;
+
+	private int wrappedFunctionDefinitionsCacheSize = 1000;
+
+	private final Object cacheLock = new Object();
 
 	@Autowired(required = false)
 	private FunctionAroundWrapper functionAroundWrapper;
@@ -121,6 +126,18 @@ public class SimpleFunctionRegistry implements FunctionRegistry {
 		this.messageConverter = messageConverter;
 		this.functionInvocationHelper = functionInvocationHelper;
 		this.functionProperties = functionProperties;
+		this.wrappedFunctionDefinitions = new LinkedHashMap<String, FunctionInvocationWrapper>() {
+			@Override
+			protected boolean removeEldestEntry(Map.Entry<String, FunctionInvocationWrapper> eldest) {
+				boolean remove = size() > wrappedFunctionDefinitionsCacheSize;
+				if (remove) {
+					if (logger.isDebugEnabled()) {
+						logger.debug("Removing message channel from cache " + eldest.getKey());
+					}
+				}
+				return remove;
+			}
+		};
 	}
 
 	/**
@@ -216,7 +233,10 @@ public class SimpleFunctionRegistry implements FunctionRegistry {
 	 */
 	@SuppressWarnings("unchecked")
 	<T> T doLookup(Class<?> type, String functionDefinition, String[] expectedOutputMimeTypes) {
-		FunctionInvocationWrapper function = this.wrappedFunctionDefinitions.get(functionDefinition);
+		FunctionInvocationWrapper function;
+		synchronized (cacheLock) {
+			function = this.wrappedFunctionDefinitions.get(functionDefinition);
+		}
 		if (function == null) {
 			function = this.compose(type, functionDefinition);
 		}
@@ -313,7 +333,9 @@ public class SimpleFunctionRegistry implements FunctionRegistry {
 				composedFunction = this.enrichInputIfNecessary(composedFunction);
 				composedFunction = this.enrichOutputIfNecessary(composedFunction);
 				if (composedFunction.isSingleton) {
-					this.wrappedFunctionDefinitions.put(composedFunction.functionDefinition, composedFunction);
+					synchronized (cacheLock) {
+						this.wrappedFunctionDefinitions.put(composedFunction.functionDefinition, composedFunction);
+					}
 				}
 			}
 		}
