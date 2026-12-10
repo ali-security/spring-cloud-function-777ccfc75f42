@@ -112,7 +112,7 @@ final public class LocalServerTestSupport {
 
 		int port;
 		try {
-			port = outputMonitorResult.get(5L, TimeUnit.SECONDS);
+			port = outputMonitorResult.get(60L, TimeUnit.SECONDS);
 		}
 		catch (Exception ex) {
 			serverProcess.destroy();

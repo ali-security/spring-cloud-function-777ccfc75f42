@@ -1,0 +1,29 @@
+name: seal-build
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Temurin 17.0.10+7 (same JDK as the Travis test legs)
+        run: curl -fsSL -o "$RUNNER_TEMP/jdk17.tar.gz" https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.10%2B7/OpenJDK17U-jdk_x64_linux_hotspot_17.0.10_7.tar.gz
+      - uses: actions/setup-java@v4
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ runner.temp }}/jdk17.tar.gz
+          java-version: '17.0.10'
+          architecture: x64
+          cache: maven
+      - name: Resolve from Maven Central only (repo.spring.io answers 401 to anonymous clients)
+        run: ': > .mvn/maven.config'
+      - name: Package (tests run on Travis)
+        run: ./mvnw -B -V -ntp install -DskipTests=true -Dgpg.skip=true -Dmaven.javadoc.skip=true -Ddisable.checks=true -pl spring-cloud-function-context -am
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spring-cloud-function-context
+          path: spring-cloud-function-context/target/spring-cloud-function-context-4.1.1.jar
+          if-no-files-found: error

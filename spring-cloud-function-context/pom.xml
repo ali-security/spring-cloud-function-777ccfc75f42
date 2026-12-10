@@ -149,6 +149,8 @@
 			<plugin>
 				<artifactId>kotlin-maven-plugin</artifactId>
 				<groupId>org.jetbrains.kotlin</groupId>
+				<!-- seal: pinned to the newest kotlin-maven-plugin on Maven Central at the 4.1.1 release (2024-03-27); unversioned it now resolves 2.5.x, whose output needs a newer kotlin-stdlib than Boot 3.2 ships -->
+				<version>2.0.0-Beta5</version>
 				<executions>
 					<execution>
 						<id>compile</id>
