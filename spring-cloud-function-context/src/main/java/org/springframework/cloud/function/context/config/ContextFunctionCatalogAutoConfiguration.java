@@ -16,6 +16,7 @@
 
 package org.springframework.cloud.function.context.config;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,10 +25,25 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.SerializableString;
+import com.fasterxml.jackson.core.util.JsonParserDelegate;
+import com.fasterxml.jackson.databind.BeanDescription;
+import com.fasterxml.jackson.databind.DeserializationConfig;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.deser.BeanDeserializerModifier;
+import com.fasterxml.jackson.databind.deser.std.DelegatingDeserializer;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.type.CollectionType;
 import com.google.gson.Gson;
 import io.cloudevents.spring.messaging.CloudEventMessageConverter;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
@@ -86,6 +102,14 @@ import org.springframework.util.StringUtils;
 @EnableConfigurationProperties(FunctionProperties.class)
 @AutoConfigureAfter(name = {"org.springframework.cloud.function.deployer.FunctionDeployerConfiguration"})
 public class ContextFunctionCatalogAutoConfiguration {
+
+	/**
+	 * Name of the property that sets the maximum number of elements of a JSON array that the
+	 * default Jackson mapper deserializes into a collection (a value of zero or less disables the limit).
+	 */
+	static final String MAX_COLLECTION_SIZE_PROPERTY = FunctionProperties.PREFIX + ".json.max-collection-size";
+
+	static final int DEFAULT_MAX_COLLECTION_SIZE = 1000;
 
 	/**
 	 * The name of the property to specify desired JSON mapper. Available values are `jackson' and 'gson'.
@@ -179,6 +203,9 @@ public class ContextFunctionCatalogAutoConfiguration {
 
 	@Configuration(proxyBeanMethods = false)
 	public static class JsonMapperConfiguration {
+
+		private static final Log logger = LogFactory.getLog(JsonMapperConfiguration.class);
+
 		@Bean
 		public JsonMapper jsonMapper(ApplicationContext context) {
 			String preferredMapper = context.getEnvironment().getProperty(JSON_MAPPER_PROPERTY);
@@ -215,13 +242,189 @@ public class ContextFunctionCatalogAutoConfiguration {
 		private JsonMapper jackson(ApplicationContext context) {
 			ObjectMapper mapper;
 			try {
-				mapper = context.getBean(ObjectMapper.class);
+				mapper = copyOf(context.getBean(ObjectMapper.class));
 			}
 			catch (Exception e) {
 				mapper = new ObjectMapper();
 				mapper.configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
 			}
+
+			int maxCollectionSize = context.getEnvironment().getProperty(MAX_COLLECTION_SIZE_PROPERTY, Integer.class,
+					DEFAULT_MAX_COLLECTION_SIZE);
+			mapper.registerModule(new CollectionLimitModule(maxCollectionSize));
 			return new JacksonMapper(mapper);
 		}
+
+		/**
+		 * Copies the application's {@link ObjectMapper} so that the collection size limit applies to
+		 * the function {@link JsonMapper} only and not to the rest of the application's Jackson usage.
+		 * A mapper that can not be copied is used (and limited) as is.
+		 */
+		private static ObjectMapper copyOf(ObjectMapper mapper) {
+			try {
+				return mapper.copy();
+			}
+			catch (RuntimeException e) {
+				logger.warn("Failed to copy " + mapper.getClass().getName() + ", the limit set by '"
+						+ MAX_COLLECTION_SIZE_PROPERTY + "' is applied to it directly", e);
+				return mapper;
+			}
+		}
+	}
+
+	/**
+	 * Wraps the deserializer that Jackson selected for a collection type (so the requested
+	 * collection type and any custom deserializer are preserved) and rejects JSON arrays with more
+	 * elements than the configured maximum.
+	 */
+	static class LimitedCollectionDeserializer extends DelegatingDeserializer {
+
+		private final int maxItems;
+
+		LimitedCollectionDeserializer(JsonDeserializer<?> delegate, int maxItems) {
+			super(delegate);
+			this.maxItems = maxItems;
+		}
+
+		@Override
+		protected JsonDeserializer<?> newDelegatingInstance(JsonDeserializer<?> newDelegatee) {
+			return new LimitedCollectionDeserializer(newDelegatee, this.maxItems);
+		}
+
+		@Override
+		public Object deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+			return getDelegatee().deserialize(limited(p), ctxt);
+		}
+
+		@Override
+		@SuppressWarnings("unchecked")
+		public Object deserialize(JsonParser p, DeserializationContext ctxt, Object intoValue)
+				throws IOException {
+			return ((JsonDeserializer<Object>) getDelegatee()).deserialize(limited(p), ctxt, intoValue);
+		}
+
+		private JsonParser limited(JsonParser p) {
+			return this.maxItems > 0 && p.currentToken() == JsonToken.START_ARRAY
+					? new ItemCountingParser(p, this.maxItems) : p;
+		}
+
+	}
+
+	/**
+	 * Counts the elements of the array the parser is positioned at, without buffering them.
+	 */
+	private static final class ItemCountingParser extends JsonParserDelegate {
+
+		private final int maxItems;
+
+		private int depth = 1;
+
+		private int count;
+
+		ItemCountingParser(JsonParser delegate, int maxItems) {
+			super(delegate);
+			this.maxItems = maxItems;
+		}
+
+		@Override
+		public JsonToken nextToken() throws IOException {
+			return track(super.nextToken());
+		}
+
+		@Override
+		public JsonToken nextValue() throws IOException {
+			return track(super.nextValue());
+		}
+
+		// The methods below also advance the parser. They are implemented in terms of
+		// nextToken() so that every token is counted exactly once.
+
+		@Override
+		public String nextFieldName() throws IOException {
+			return (nextToken() == JsonToken.FIELD_NAME) ? currentName() : null;
+		}
+
+		@Override
+		public boolean nextFieldName(SerializableString str) throws IOException {
+			return (nextToken() == JsonToken.FIELD_NAME) && str.getValue().equals(currentName());
+		}
+
+		@Override
+		public String nextTextValue() throws IOException {
+			return (nextToken() == JsonToken.VALUE_STRING) ? getText() : null;
+		}
+
+		@Override
+		public int nextIntValue(int defaultValue) throws IOException {
+			return (nextToken() == JsonToken.VALUE_NUMBER_INT) ? getIntValue() : defaultValue;
+		}
+
+		@Override
+		public long nextLongValue(long defaultValue) throws IOException {
+			return (nextToken() == JsonToken.VALUE_NUMBER_INT) ? getLongValue() : defaultValue;
+		}
+
+		@Override
+		public Boolean nextBooleanValue() throws IOException {
+			JsonToken token = nextToken();
+			if (token == JsonToken.VALUE_TRUE) {
+				return Boolean.TRUE;
+			}
+			if (token == JsonToken.VALUE_FALSE) {
+				return Boolean.FALSE;
+			}
+			return null;
+		}
+
+		@Override
+		public JsonParser skipChildren() throws IOException {
+			if (currentToken() != null && currentToken().isStructStart()) {
+				super.skipChildren();
+				this.depth--;
+			}
+			return this;
+		}
+
+		private JsonToken track(JsonToken token) throws JsonMappingException {
+			if (token == null || token == JsonToken.FIELD_NAME) {
+				return token;
+			}
+			if (token.isStructEnd()) {
+				this.depth--;
+				return token;
+			}
+			if (this.depth == 1 && ++this.count > this.maxItems) {
+				throw JsonMappingException.from(delegate(),
+						"Collection size exceeds the limit of " + this.maxItems + " elements (configurable with '"
+								+ MAX_COLLECTION_SIZE_PROPERTY + "')");
+			}
+			if (token.isStructStart()) {
+				this.depth++;
+			}
+			return token;
+		}
+
+	}
+
+	static class CollectionLimitModule extends SimpleModule {
+
+		private final int maxItems;
+
+		CollectionLimitModule(int maxItems) {
+			this.maxItems = maxItems;
+		}
+
+		@Override
+		public void setupModule(SetupContext context) {
+			super.setupModule(context);
+			context.addBeanDeserializerModifier(new BeanDeserializerModifier() {
+				@Override
+				public JsonDeserializer<?> modifyCollectionDeserializer(DeserializationConfig config,
+						CollectionType type, BeanDescription beanDesc, JsonDeserializer<?> deserializer) {
+					return new LimitedCollectionDeserializer(deserializer, CollectionLimitModule.this.maxItems);
+				}
+			});
+		}
+
 	}
 }
