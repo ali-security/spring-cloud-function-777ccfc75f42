@@ -276,6 +276,84 @@ public class RoutingFunctionTests {
 		assertThat(function.apply(message)).isEqualTo("HELLO");
 	}
 
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	@Test
+	public void failWhenRoutingToItself() {
+		FunctionCatalog functionCatalog = this.configureCatalog();
+		Function function = functionCatalog.lookup(RoutingFunction.FUNCTION_NAME);
+		assertThat(function).isNotNull();
+		String[] definitions = new String[] { RoutingFunction.FUNCTION_NAME,
+				RoutingFunction.FUNCTION_NAME + "|reverse", "reverse|" + RoutingFunction.FUNCTION_NAME };
+		for (String definition : definitions) {
+			Message<String> message = MessageBuilder.withPayload("hello")
+					.setHeader(FunctionProperties.PREFIX + ".definition", definition).build();
+			try {
+				function.apply(message);
+				fail("Expected routing to '" + definition + "' to be rejected");
+			}
+			catch (IllegalStateException e) {
+				assertThat(e.getMessage()).contains("routing to itself is not allowed");
+			}
+		}
+		Message<String> message = MessageBuilder.withPayload("hello")
+				.setHeader(FunctionProperties.PREFIX + ".routing-expression", "'" + RoutingFunction.FUNCTION_NAME + "'")
+				.build();
+		try {
+			function.apply(message);
+			fail("Expected routing-expression resolving to the router to be rejected");
+		}
+		catch (IllegalStateException e) {
+			assertThat(e.getMessage()).contains("routing to itself is not allowed");
+		}
+	}
+
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	@Test
+	public void failWhenRoutingToRouterComposedWithItself() {
+		FunctionCatalog functionCatalog = this.configureCatalog();
+		Function function = functionCatalog.lookup(RoutingFunction.FUNCTION_NAME);
+		assertThat(function).isNotNull();
+		Message<String> message = MessageBuilder.withPayload("hello")
+				.setHeader(FunctionProperties.PREFIX + ".definition",
+						RoutingFunction.FUNCTION_NAME + "|" + RoutingFunction.FUNCTION_NAME)
+				.build();
+		try {
+			function.apply(message);
+			fail("Expected routing to '" + RoutingFunction.FUNCTION_NAME + "' composed with itself to be rejected");
+		}
+		catch (IllegalArgumentException e) {
+			assertThat(e.getMessage()).contains("with itself");
+		}
+	}
+
+	@SuppressWarnings({ "unchecked", "rawtypes" })
+	@Test
+	public void failWhenCustomRouterRoutesToItself() {
+		FunctionCatalog functionCatalog = this.configureCatalog(MultipleRouterConfiguration.class);
+		Function function = functionCatalog.lookup("mySpecialRouter");
+		assertThat(function).isNotNull();
+		String[] definitions = new String[] { "mySpecialRouter", "mySpecialRouter|reverse", "reverse|mySpecialRouter" };
+		for (String definition : definitions) {
+			Message<String> message = MessageBuilder.withPayload("hello")
+					.setHeader(FunctionProperties.PREFIX + ".definition", definition).build();
+			try {
+				function.apply(message);
+				fail("Expected routing to '" + definition + "' to be rejected");
+			}
+			catch (IllegalStateException e) {
+				assertThat(e.getMessage()).contains("routing to itself is not allowed");
+			}
+		}
+		// routing to another function composition still works
+		Message<String> message = MessageBuilder.withPayload("hello")
+				.setHeader(FunctionProperties.PREFIX + ".definition", "uppercase|reverse").build();
+		Object result = function.apply(message);
+		if (result instanceof Message) {
+			result = ((Message) result).getPayload();
+		}
+		assertThat(result).isEqualTo("OLLEH");
+	}
+
 	@EnableAutoConfiguration
 	@Configuration
 	protected static class RoutingFunctionConfiguration {

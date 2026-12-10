@@ -182,13 +182,45 @@ public class RoutingFunction implements Function<Object, Object> {
 			}
 		}
 
-		if (function.getTarget().equals(this)) {
+		if (this.routesToItself(function)) {
 			throw new IllegalStateException("Failed to establish route, and routing to itself is not allowed as it creates a loop. Please provide: "
 					+ "'spring.cloud.function.definition' as Message header or as application property or "
 					+ "'spring.cloud.function.routing-expression' as application property.");
 		}
 
 		return function.apply(input);
+	}
+
+	/*
+	 * The routed-to function would hand the same input straight back to this RoutingFunction
+	 * (directly, or as part of a composition), recursing until the stack overflows.
+	 * Each function of a composed definition is checked, so a router registered under
+	 * a custom name can not be routed back to itself either.
+	 */
+	private boolean routesToItself(FunctionInvocationWrapper function) {
+		if (function == null) {
+			return false;
+		}
+		if (function.getTarget() == this) {
+			return true;
+		}
+		String definition = function.getFunctionDefinition();
+		if (!StringUtils.hasText(definition)) {
+			return false;
+		}
+		String[] functionNames = StringUtils.tokenizeToStringArray(definition.replaceAll(",", "|"), "|");
+		for (String functionName : functionNames) {
+			if (FUNCTION_NAME.equals(functionName)) {
+				return true;
+			}
+			if (functionNames.length > 1) {
+				FunctionInvocationWrapper candidate = this.functionCatalog.lookup(functionName);
+				if (candidate != null && candidate.getTarget() == this) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private FunctionInvocationWrapper locateFunctionFromDefinitionOrExpression(Message<?> message) {
