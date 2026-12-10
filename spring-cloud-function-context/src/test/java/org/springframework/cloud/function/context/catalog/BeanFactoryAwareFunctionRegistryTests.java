@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -125,6 +126,34 @@ public class BeanFactoryAwareFunctionRegistryTests {
 		System.out.println(registeredFunction);
 		assertThat(registeredFunction.size()).isEqualTo(2);
 		assertThat((FunctionInvocationWrapper) catalog.lookup("asJsonNode")).isNull();
+	}
+
+	@SuppressWarnings({ "rawtypes", "unchecked" })
+	@Test
+	public void testCompositionWithNonExistingFunction() throws Exception {
+		// debug logging must be off, otherwise already registered functions are skipped regardless
+		this.context = new SpringApplicationBuilder(SampleFunctionConfiguration.class)
+				.run("--logging.level.org.springframework.cloud.function=INFO",
+						"--spring.main.lazy-initialization=true");
+		FunctionCatalog catalog = this.context.getBean(FunctionCatalog.class);
+		for (int i = 0; i < 10; i++) {
+			catalog.lookup("uppercase|any");
+		}
+		Field functionRegistrationsField =  ReflectionUtils.findField(catalog.getClass(), "functionRegistrations");
+		functionRegistrationsField.setAccessible(true);
+		Set<FunctionRegistration> functionRegistrations = (Set) functionRegistrationsField.get(catalog);
+		assertThat(functionRegistrations.size()).isEqualTo(1);
+		FunctionRegistration registration = functionRegistrations.iterator().next();
+		assertThat(registration.getNames().size()).isEqualTo(1);
+		assertThat(registration.getNames().iterator().next()).isEqualTo("uppercase");
+
+		for (int i = 0; i < 10; i++) {
+			catalog.lookup("uppercase|any|foo|bar|bye");
+		}
+		assertThat(functionRegistrations.size()).isEqualTo(1);
+		registration = functionRegistrations.iterator().next();
+		assertThat(registration.getNames().size()).isEqualTo(1);
+		assertThat(registration.getNames().iterator().next()).isEqualTo("uppercase");
 	}
 
 	@Test
