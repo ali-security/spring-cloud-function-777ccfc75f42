@@ -97,7 +97,7 @@ public class JsonMessageConverter extends AbstractMessageConverter {
 			String type = mimeType.getParameter("type");
 			if (StringUtils.hasText(type)) {
 				try {
-					convertToType = Thread.currentThread().getContextClassLoader().loadClass(type);
+					convertToType = this.loadClass(type);
 				}
 				catch (ClassNotFoundException e) {
 					throw new IllegalArgumentException("Failed to load class `" + type + "` specified by the provided content-type: " + mimeType, e);
@@ -141,6 +141,20 @@ public class JsonMessageConverter extends AbstractMessageConverter {
 	protected Object convertToInternal(Object payload, @Nullable MessageHeaders headers,
 			@Nullable Object conversionHint) {
 		return jsonMapper.toJson(payload);
+	}
+
+	private Class<?> loadClass(String className) throws ClassNotFoundException {
+		ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+		Class<?> clazz = classLoader.loadClass(className);
+		ClassLoader actualClassLoader = clazz.getClassLoader();
+		if (actualClassLoader == null) {
+			throw new IllegalArgumentException(
+					"Loading of Bootstrap class such as '" + className + "' is not allowed.");
+		}
+		else if (actualClassLoader == ClassLoader.getPlatformClassLoader()) {
+			throw new IllegalArgumentException("Loading of Platform class such as '" + className + "' is not allowed.");
+		}
+		return clazz;
 	}
 
 	private Type getResolvedType(Class<?> targetClass, @Nullable Object conversionHint) {
